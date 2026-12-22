@@ -1,24 +1,36 @@
 from flask import Flask, render_template, request, jsonify, redirect, url_for, session, flash
 import markdown
 import os
+import secrets
 from dotenv import load_dotenv
-import google.generativeai as genai
+from google import genai
 import base64
 from io import BytesIO
 from PIL import Image
-import PyPDF2
+import pypdf
 
 load_dotenv()
 
 app = Flask(__name__)
-app.secret_key = os.urandom(24)  # For session management
+app.secret_key = os.getenv("FLASK_SECRET_KEY") or secrets.token_hex(32)
+PASSWORD = os.getenv("APP_PASSWORD")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL") or "gemini-3.8-flash"
 
-# Set the password here
-PASSWORD = "study123!"
 
-# Configure Gemini API
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
-model = genai.GenerativeModel('gemini-pro')
+def generate_content(prompt):
+    with genai.Client(api_key=GEMINI_API_KEY) as client:
+        return client.models.generate_content(model=GEMINI_MODEL, contents=prompt)
+
+
+@app.before_request
+def require_api_configuration():
+    generation_routes = {
+        "generate_lesson", "generate_questions", "answer_question", "grade_answers",
+    }
+    if request.endpoint in generation_routes and not GEMINI_API_KEY:
+        return jsonify({"error": "Set GEMINI_API_KEY in .env and restart the app."}), 503
+
 
 @app.route('/')
 def index():
@@ -29,7 +41,9 @@ def index():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        if request.form['password'] == PASSWORD:
+        if not PASSWORD:
+            flash("Set APP_PASSWORD in .env and restart the app.", "error")
+        elif secrets.compare_digest(request.form.get("password", "").encode("utf-8"), PASSWORD.encode("utf-8")):
             session['logged_in'] = True
             return redirect(url_for('index'))
         else:
@@ -53,7 +67,7 @@ def process_uploaded_files(guidance_image, guidance_pdf):
     if guidance_pdf:
         pdf_data = base64.b64decode(guidance_pdf.split(',')[1])
         pdf_file = BytesIO(pdf_data)
-        pdf_reader = PyPDF2.PdfReader(pdf_file)
+        pdf_reader = pypdf.PdfReader(pdf_file)
         
         if len(pdf_reader.pages) > 1000:
             return None, "PDF exceeds 1000 pages limit."
@@ -82,7 +96,7 @@ def generate_lesson():
     if pdf_content:
         lesson_prompt += f"\n\nAdditional context from a PDF:\n{pdf_content[:1000]}..."  # Truncate if too long
     
-    lesson_response = model.generate_content(lesson_prompt)
+    lesson_response = generate_content(lesson_prompt)
     lesson_content = markdown.markdown(lesson_response.text)
     
     return jsonify({'lesson': lesson_content})
@@ -109,7 +123,7 @@ def generate_questions():
     if pdf_content:
         questions_prompt += f"\n\nAdditional context from a PDF:\n{pdf_content[:1000]}..."  # Truncate if too long
     
-    questions_response = model.generate_content(questions_prompt)
+    questions_response = generate_content(questions_prompt)
     questions = questions_response.text
     
     return jsonify({'questions': questions})
@@ -134,7 +148,7 @@ def answer_question():
     if pdf_content:
         answer_prompt += f"\n\nAdditional context from a PDF:\n{pdf_content[:1000]}..."  # Truncate if too long
     
-    answer_response = model.generate_content(answer_prompt)
+    answer_response = generate_content(answer_prompt)
     answer = markdown.markdown(answer_response.text)
     
     return jsonify({'answer': answer})
@@ -170,10 +184,10 @@ def grade_answers():
     if pdf_content:
         grading_prompt += f"\n\nAdditional context from a PDF:\n{pdf_content[:1000]}..."  # Truncate if too long
     
-    grading_response = model.generate_content(grading_prompt)
+    grading_response = generate_content(grading_prompt)
     grading_result = markdown.markdown(grading_response.text)
     
     return jsonify({'grading_result': grading_result})
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(host='127.0.0.1', debug=False)

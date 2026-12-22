@@ -1,70 +1,41 @@
-# AI Teaching Program
+# AI Teaching Master
 
-## Overview
-An interactive AI-powered educational platform that generates lessons, questions, and provides personalized learning experiences using advanced language models.
+A local Flask app for generating lessons, practice questions, answers, and feedback with the Gemini API. You can supply guidance as text, an image, or a PDF.
 
-## Features
-- Generate comprehensive lessons on any topic
-- Create adaptive quiz questions
-- AI-powered answer generation
-- Interactive learning experience
-- Guidance text and image support
+## Quick start
 
-## Prerequisites
-- Python 3.8+
-- Flask
-- Google Gemini API Key
-- pip (Python package manager)
+Use Python 3.11 or newer. Clone the repository and create a virtual environment:
 
-## Installation
-### For Everyone Else:
-1. Clone the repository (Requires Git)
-```
-git clone https://github.com/PLU706/ai-teaching-program.git
-cd ai-teaching-program
+```sh
+git clone https://github.com/PLU706/AI-Teaching-Master.git
+cd AI-Teaching-Master
+python -m venv .venv
 ```
 
-2. Run auto-open shortcut
-Find the shortcut named `AI Teaching Master` and open it.
-At first the web will say the website is unavaliable. Wait for a few moments and it will open.
+On Windows PowerShell:
 
-3. Using the app
-Upon opening the app, you will be met with a login page. The password is `study123!`.
-
-### For Experts:
-1. Clone the repository (Requires Git)
-```
-git clone https://github.com/PLU706/ai-teaching-program.git
-cd ai-teaching-program
+```powershell
+Copy-Item .env.example .env
+.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-2. Create virtual environment
-```
-python -m venv venv
-source venv/bin/activate  # On Windows, use `venv\Scripts\activate`
+On macOS or Linux:
+
+```sh
+cp .env.example .env
+.venv/bin/python -m pip install -r requirements.txt
 ```
 
-3. Install dependencies
-```
-pip install -r requirements.txt
-```
+In your local `.env`, set `APP_PASSWORD` to a password you choose and `GEMINI_API_KEY` to your Gemini API key. Set `GEMINI_MODEL` to a model available to your account if the example default does not work. Never commit .env. A unique `FLASK_SECRET_KEY` is optional; without one, restarting signs you out.
 
-4. Set up environment variables
-- Create a `.env` file
-- Add your Gemini API key: `GEMINI_API_KEY=your_api_key_here`
+Run `.venv\Scripts\python.exe app.py` on Windows, or `.venv/bin/python app.py` on macOS and Linux. Open [http://127.0.0.1:5000/login](http://127.0.0.1:5000/login) and use the password you chose.
 
-#### Running the Application
-```
-python app.py
-```
-Navigate to `http://localhost:5000/login`
+If you maintained a checkout that previously tracked .env, back up your local settings securely before pulling this update, then restore them into the new ignored .env.
 
-6. Using the app
-Upon opening the app, you will be met with a login page. The password is `study123!`.
+## Local use only
 
-## Technologies Used
-- Python
-- Flask
-- Google Gemini AI
-- JavaScript
-- jQuery
+The development server listens only on loopback with debug off. Do not expose it publicly. Generation sends your inputs and extracted guidance to Google; use only material you are authorised to share.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).
