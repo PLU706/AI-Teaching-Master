@@ -66,6 +66,7 @@
 <body>
     <div class="login-container">
         <h2>Enter Password</h2>
+        <p>AI Teaching Master v{{ version }}</p>
         <form action="{{ url_for('login') }}" method="post">
             <input type="password" name="password" required>
             <button type="submit">Login</button>

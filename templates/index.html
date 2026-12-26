@@ -6,7 +6,6 @@
     <title>AI Teaching Master</title>
     <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='ai.ico') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/main.css') }}">
-    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
     <style>
         .logout-container {
             position: absolute;
@@ -55,6 +54,11 @@
             width: 100%;
             box-sizing: border-box;
         }
+        button:disabled { opacity: .55; cursor: not-allowed; }
+        #topicInput, #questionInput { min-width: 0; }
+        .guidance-popup-file { display: block; margin-top: 12px; width: 100%; }
+        #guidanceStatus { color: #555; font-size: .9rem; }
+        #requestStatus { color: #a02020; min-height: 1.2em; }
         .guidance-button-container {
             display: flex;
             gap: 10px;
@@ -76,14 +80,16 @@
     <div class="logout-container">
         <a href="{{ url_for('logout') }}" class="logout-btn">Logout</a>
     </div>
-    
-    <h1>AI Teaching Master</h1>
+
+    <h1>AI Teaching Master <small style="font-size:0.45em;color:#555">v{{ version }}</small></h1>
     <div class="topic-input-container">
-        <input type="text" id="topicInput" placeholder="Enter a topic">
-        <button id="guidanceButton" onclick="toggleGuidancePopup()">📄</button>
+        <input type="text" id="topicInput" placeholder="Enter a topic" aria-label="Topic" maxlength="500">
+        <button id="guidanceButton" aria-label="Add reference material" onclick="toggleGuidancePopup()">📄</button>
     </div>
+    <p id="guidanceStatus">Optional: add text, image or PDF guidance.</p>
+    <p id="requestStatus" role="alert"></p>
     <button id="generateLessonBtn" onclick="generateLesson()">Generate Lesson</button>
-    
+
     <div id="lesson">
         <div id="lessonLoader" class="loader" style="display:none;">
             <div class="spinner"></div>
@@ -91,10 +97,10 @@
         </div>
         <div id="lessonContent"></div>
     </div>
-    
+
     <div id="answerSection" style="display:none;">
         <div class="question-input-container">
-            <input type="text" id="questionInput" placeholder="Ask a question about the topic">
+            <input type="text" id="questionInput" placeholder="Ask a question about the topic" aria-label="Ask a question" maxlength="5000">
             <button id="askButton" onclick="askQuestion()">Ask</button>
         </div>
         <div id="answerLoader" class="loader" style="display:none;">
@@ -103,159 +109,38 @@
         </div>
         <div id="answer"></div>
     </div>
-    
+
     <div id="questions">
         <div id="questionsLoader" class="loader" style="display:none;">
             <div class="spinner"></div>
             <p>Generating questions...</p>
         </div>
         <div id="questionsContent"></div>
+        <button id="retryQuestions" style="display:none" onclick="retryQuestions()">Retry questions</button>
     </div>
-    
+
     <div id="gradingResult" style="display:none;"></div>
-    
+
     <div id="guidancePopup" class="popup" style="display:none;">
         <div class="popup-content">
-            <h3>Paste Guidance Text</h3>
-            <textarea id="guidanceText" rows="10"></textarea>
+            <h3>Reference Material</h3>
+            <p>Selected material is sent to Gemini for each relevant request (12 MB combined attachment limit). Only include material you are authorised to share.</p>
+            <label for="guidanceText">Text (optional)</label>
+            <textarea id="guidanceText" rows="6" maxlength="30000"></textarea>
+            <label class="guidance-popup-file">Image (PNG, JPEG, WebP; up to 5 MB)
+                <input type="file" id="guidanceImage" accept="image/png,image/jpeg,image/webp">
+            </label>
+            <label class="guidance-popup-file">PDF (up to 10 MB and 100 pages)
+                <input type="file" id="guidancePdf" accept="application/pdf">
+            </label>
             <div class="guidance-button-container">
-                <button onclick="toggleGuidancePopup()" class="close-btn">Close</button>
+                <button type="button" onclick="clearGuidance()">Clear all</button>
+                <button type="button" onclick="toggleGuidancePopup()" class="close-btn">Done</button>
             </div>
         </div>
     </div>
-    
-    <script>
-        let questionsData = '';
-        let guidanceText = '';
-        
-        function toggleGuidancePopup() {
-            const popup = document.getElementById('guidancePopup');
-            popup.style.display = popup.style.display === 'none' ? 'flex' : 'none';
-        }
-        
-        function generateLesson() {
-            const topic = $('#topicInput').val();
-            guidanceText = $('#guidanceText').val();
-            $('#lessonLoader').show();
-            $('#questionsLoader').show();
-            $('#lessonContent').html('');
-            $('#questionsContent').html('');
-            $('#gradingResult').hide();
-            
-            const formData = new FormData();
-            formData.append('topic', topic);
-            formData.append('guidance_text', guidanceText);
-            
-            $.ajax({
-                url: '/generate_lesson',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                success: function(data) {
-                    $('#lessonLoader').hide();
-                    $('#lessonContent').html(`<h2>Lesson: ${topic}</h2>${data.lesson}`);
-                    generateQuestions(topic);
-                }
-            });
-        }
-        
-        function generateQuestions(topic) {
-            const formData = new FormData();
-            formData.append('topic', topic);
-            formData.append('guidance_text', guidanceText);
-            
-            $.ajax({
-                url: '/generate_questions',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                success: function(data) {
-                    $('#questionsLoader').hide();
-                    questionsData = data.questions;
-                    $('#questionsContent').html(`<h3>Questions:</h3>${formatQuestions(data.questions)}`);
-                    $('#answerSection').show();
-                }
-            });
-        }
-        
-        function askQuestion() {
-            const question = $('#questionInput').val();
-            const topic = $('#topicInput').val();
-            $('#answerLoader').show();
-            $('#answer').html('');
-            
-            const formData = new FormData();
-            formData.append('question', question);
-            formData.append('topic', topic);
-            formData.append('guidance_text', guidanceText);
-            
-            $.ajax({
-                url: '/answer_question',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                success: function(data) {
-                    $('#answerLoader').hide();
-                    $('#answer').html(`<p><strong>Answer:</strong> ${data.answer}</p>`);
-                }
-            });
-        }
-        
-        function formatQuestions(questions) {
-            const questionRegex = /Q(\d+)\.\s([\s\S]*?)(?=Q\d+\.|$)/g;
-            const matches = [...questions.matchAll(questionRegex)];
-            let formattedQuestions = '';
-            
-            matches.forEach((match, index) => {
-                const questionNumber = match[1];
-                const questionText = match[2].trim();
-                
-                formattedQuestions += `<div class="question">
-                    <p><strong>Q${questionNumber}.</strong> ${questionText}</p>
-                    ${createTextArea(index)}
-                </div>`;
-            });
-            
-            return formattedQuestions + '<button onclick="submitAnswers()">Submit Answers</button>';
-        }
-        
-        function createTextArea(index) {
-            return `<div class="textarea-container"><textarea id="q${index}" rows="5"></textarea></div>`;
-        }
-        
-        function submitAnswers() {
-            const topic = $('#topicInput').val();
-            let userAnswers = '';
-            
-            $('.question').each((index, element) => {
-                const questionNumber = index + 1;
-                const textAnswer = $(element).find('textarea').val();
-                userAnswers += `Q${questionNumber}: ${textAnswer || 'Not answered'}\n\n`;
-            });
-            
-            $('#gradingResult').html('<div class="loader"><div class="spinner"></div><p>Grading answers...</p></div>').show();
-            
-            const formData = new FormData();
-            formData.append('topic', topic);
-            formData.append('answers', userAnswers);
-            formData.append('questions', questionsData);
-            formData.append('guidance_text', guidanceText);
-            
-            $.ajax({
-                url: '/grade_answers',
-                type: 'POST',
-                data: formData,
-                processData: false,
-                contentType: false,
-                success: function(data) {
-                    $('#gradingResult').html(`<h3>Grading Result:</h3>${data.grading_result}`);
-                }
-            });
-        }
-    </script>
+
+    <script src="{{ url_for('static', filename='teaching.js') }}"></script>
     {% else %}
     <script>
         window.location.href = "{{ url_for('login') }}";
