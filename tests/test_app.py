@@ -4,7 +4,7 @@ from unittest.mock import patch
 from types import SimpleNamespace
 from PIL import Image
 from pypdf import PdfWriter
-from app import app, APP_VERSION
+from app import app, APP_VERSION, QUESTION_LIMIT, ANSWERS_LIMIT
 
 ROUTES = {
     "/generate_lesson": {"topic": "Motion"},
@@ -26,6 +26,10 @@ def pdf_bytes():
     writer.add_blank_page(width=100, height=100)
     writer.write(f)
     return f.getvalue()
+
+
+def numbered_questions(count):
+    return "\n".join(f"Q{i}. Explain idea {i}." for i in range(1, count + 1))
 
 
 class WorkflowTests(unittest.TestCase):
@@ -71,6 +75,7 @@ class WorkflowTests(unittest.TestCase):
         pdf = pdf_bytes()
         for path, fields in ROUTES.items():
             with self.subTest(path=path):
+                self.generate.return_value = SimpleNamespace(text=numbered_questions(5) if path == "/generate_questions" else "**OK**")
                 response = self.client.post(path, data={
                     **fields, "guidance_text": "Use the source",
                     "guidance_image": (io.BytesIO(image), "guide.png"),
@@ -83,6 +88,96 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(parts[3].inline_data.data, image)
                 self.assertEqual(parts[5].inline_data.mime_type, "application/pdf")
                 self.assertEqual(parts[5].inline_data.data, pdf)
+
+    def test_default_settings_and_server_rendered_choices(self):
+        self.login()
+        page = self.client.get("/").get_data(as_text=True)
+        for expected in ['id="levelInput"', 'id="difficultyInput"', 'id="questionCountInput"',
+                         'value="general" selected', 'value="balanced" selected', 'value="5" selected',
+                         'value="10"', 'id="activeSettings"']:
+            self.assertIn(expected, page)
+        self.generate.return_value = SimpleNamespace(text=numbered_questions(5))
+        response = self.client.post("/generate_questions", data={"topic": "Motion"})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(len(response.json["question_items"]), 5)
+        self.assertEqual(response.json["questions"], numbered_questions(5))
+        prompt = self.generate.call_args.args[0][0]
+        self.assertIn("exactly 5 open-ended questions", prompt)
+        self.assertIn("Education level: General / unspecified.", prompt)
+        self.assertIn("Difficulty: Balanced.", prompt)
+
+    def test_custom_settings_reach_every_route(self):
+        self.login()
+        settings = {"level": "pre-university", "difficulty": "advanced", "question_count": "10"}
+        for path, fields in ROUTES.items():
+            with self.subTest(path=path):
+                self.generate.return_value = SimpleNamespace(text=numbered_questions(10) if path == "/generate_questions" else "**OK**")
+                response = self.client.post(path, data={**fields, **settings})
+                self.assertEqual(response.status_code, 200, response.json)
+                prompt = self.generate.call_args.args[0][0]
+                for expected in ("Education level: Pre-university (including A-Level).", "Difficulty: Advanced.", "Planned practice question count: 10."):
+                    self.assertIn(expected, prompt)
+                if path == "/generate_questions":
+                    self.assertIn("Q10.", prompt)
+                    self.assertIn("exactly 10 open-ended questions", prompt)
+                    self.assertEqual(response.json["question_items"][-1], "Explain idea 10.")
+                    self.assertEqual(response.json["questions"], numbered_questions(10))
+                if path == "/grade_answers":
+                    self.assertIn("Grade only the questions supplied below", prompt)
+                    self.assertIn(fields["questions"], prompt)
+                    self.assertIn(fields["answers"], prompt)
+
+    def test_invalid_settings_rejected_before_provider_on_every_route(self):
+        self.login()
+        invalid = [
+            {"level": ""}, {"level": "<script>"}, {"difficulty": "impossible"},
+            {"question_count": ""}, {"question_count": "0"}, {"question_count": "11"},
+            {"question_count": "1.5"}, {"question_count": "-1"}, {"question_count": "1e1"},
+            {"question_count": "01"}, {"question_count": "１０"},
+        ]
+        for path, fields in ROUTES.items():
+            for setting in invalid:
+                with self.subTest(path=path, setting=setting):
+                    response = self.client.post(path, data={**fields, **setting})
+                    self.assertEqual(response.status_code, 400, response.json)
+                    self.assertIn("error", response.json)
+        self.generate.assert_not_called()
+
+    def test_question_numbering_missing_extra_reordered_blank_and_preamble(self):
+        self.login()
+        cases = [
+            numbered_questions(9),
+            numbered_questions(11),
+            numbered_questions(10).replace("Q10.", "Q9."),
+            numbered_questions(10).replace("Q3.", "Q4.").replace("Q2.", "Q3."),
+            numbered_questions(10).replace("Q10. Explain idea 10.", "Q10. "),
+            "Here are your questions:\n" + numbered_questions(10),
+            numbered_questions(10) + "x" * QUESTION_LIMIT,
+        ]
+        for output in cases:
+            with self.subTest(output=output[:100]):
+                self.generate.return_value = SimpleNamespace(text=output)
+                response = self.client.post("/generate_questions", data={"topic": "Motion", "question_count": "10"})
+                self.assertEqual(response.status_code, 502, response.json)
+                self.assertIn("Retry questions", response.json["error"])
+
+    def test_single_question_multiline_bold_and_crlf(self):
+        self.login()
+        self.generate.return_value = SimpleNamespace(text="  **Q1.** Explain the idea.\r\n  Use an example. ")
+        response = self.client.post("/generate_questions", data={"topic": "Motion", "question_count": "1"})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json["question_items"], ["Explain the idea.\r\n  Use an example."])
+
+    def test_grade_limits_for_large_sets_and_normalized_newlines(self):
+        self.login()
+        answers = "\n".join("Q" + str(i) + ": " + "x" * 3980 for i in range(1, 11))
+        self.assertLess(len(answers), ANSWERS_LIMIT)
+        fields = {"topic": "Motion", "question_count": "10", "questions": numbered_questions(10)}
+        response = self.client.post("/grade_answers", data={**fields, "answers": answers.replace("\n", "\r\n")})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertIn(answers, self.generate.call_args.args[0][0])
+        response = self.client.post("/grade_answers", data={**fields, "answers": "x" * (ANSWERS_LIMIT + 1)})
+        self.assertEqual(response.status_code, 400, response.json)
 
     def test_invalid_pdf_and_image(self):
         self.login()

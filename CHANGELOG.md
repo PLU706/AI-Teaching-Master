@@ -2,6 +2,12 @@
 
 The versions below identify improvement rounds. v1.0.0 is a retrospective version label for the 22 December maintenance baseline, not a claim that a Git tag or release existed then.
 
+## v1.2.0 — 2026-12-30
+
+- Added education level, difficulty and configurable 1–10 practice questions, with backward-compatible defaults. The active lesson preserves these settings through retries, follow-ups and grading.
+- Validated settings on every generation endpoint and complete question numbering on the server, including two-digit numbers and malformed model responses. The API retains its numbered text and also returns a structured question list.
+- Aligned per-answer limits with larger question sets, made settings visible in the lesson, and expanded offline regression tests.
+
 ## v1.1.0 — 2026-12-26
 
 - Added working text, image and PDF guidance controls. Images and whole PDFs (within documented limits) are passed to Gemini as native reference inputs on every generation route.

@@ -2,6 +2,7 @@ const el = (id) => document.getElementById(id);
 let activeGuide = null;
 let questionsData = '';
 let busy = false;
+const MAX_ANSWERS_LENGTH = 40000;
 
 function show(id, visible) {
     el(id).style.display = visible ? '' : 'none';
@@ -36,22 +37,35 @@ function clearGuidance() {
 }
 
 function selectGuide() {
+    const level = el('levelInput');
+    const difficulty = el('difficultyInput');
+    const count = el('questionCountInput');
     const guide = {
+        level: level.value,
+        levelLabel: level.selectedOptions[0]?.textContent.trim(),
+        difficulty: difficulty.value,
+        difficultyLabel: difficulty.selectedOptions[0]?.textContent.trim(),
+        questionCount: Number(count.value),
         topic: el('topicInput').value.trim(),
         text: el('guidanceText').value.trim(),
         image: el('guidanceImage').files[0],
         pdf: el('guidancePdf').files[0]
     };
     if (!guide.topic) throw new Error('Enter a topic first.');
+    if (!guide.levelLabel || !guide.difficultyLabel) throw new Error('Select an education level and difficulty.');
+    if (!Number.isInteger(guide.questionCount) || guide.questionCount < 1 || guide.questionCount > count.options.length) throw new Error('Select a valid question count.');
     if (guide.image && guide.image.size > 5 * 1024 * 1024) throw new Error('Image exceeds 5 MB.');
     if (guide.pdf && guide.pdf.size > 10 * 1024 * 1024) throw new Error('PDF exceeds 10 MB.');
     if ((guide.image?.size || 0) + (guide.pdf?.size || 0) > 12 * 1024 * 1024) throw new Error('Image and PDF combined exceed 12 MB.');
-    return guide;
+    return Object.freeze(guide);
 }
 
 async function request(path, guide, extra = {}) {
     const body = new FormData();
     body.append('topic', guide.topic);
+    body.append('level', guide.level);
+    body.append('difficulty', guide.difficulty);
+    body.append('question_count', String(guide.questionCount));
     body.append('guidance_text', guide.text);
     if (guide.image) body.append('guidance_image', guide.image);
     if (guide.pdf) body.append('guidance_pdf', guide.pdf);
@@ -81,6 +95,7 @@ async function generateLesson() {
     try { guide = selectGuide(); } catch (error) { status(error.message); return; }
     setBusy(true);
     activeGuide = null;
+    el('activeSettings').textContent = '';
     questionsData = '';
     el('lessonContent').replaceChildren();
     el('questionsContent').replaceChildren();
@@ -96,6 +111,7 @@ async function generateLesson() {
         const data = await request('/generate_lesson', guide);
         rendered('lessonContent', 'Lesson: ' + guide.topic, data.lesson);
         activeGuide = guide;
+        el('activeSettings').textContent = 'Active lesson: ' + guide.levelLabel + ' · ' + guide.difficultyLabel + ' · ' + guide.questionCount + ' practice question' + (guide.questionCount === 1 ? '' : 's');
         show('answerSection', true);
         show('lessonLoader', false);
         await generateQuestions();
@@ -109,24 +125,23 @@ async function generateLesson() {
     }
 }
 
-function splitQuestions(text) {
-    const lines = [...text.matchAll(/^\s*(?:\*\*)?Q([1-5])\.(?:\*\*)?\s+([\s\S]*?)(?=^\s*(?:\*\*)?Q[1-5]\.|$(?![\s\S]))/gm)];
-    if (lines.length !== 5 || lines.some((match, index) => Number(match[1]) !== index + 1 || !match[2].trim())) {
-        throw new Error('The model did not return exactly five numbered questions. Retry questions.');
-    }
-    return lines.map(match => match[2].trim());
-}
-
 async function generateQuestions() {
     show('retryQuestions', false);
     show('questionsLoader', true);
     const data = await request('/generate_questions', activeGuide);
-    const questions = splitQuestions(data.questions);
+    const questions = data.question_items;
+    if (!Array.isArray(questions) || questions.length !== activeGuide.questionCount || questions.some(q => typeof q !== 'string' || !q.trim())) {
+        throw new Error('The model did not return exactly ' + activeGuide.questionCount + ' numbered questions. Retry questions.');
+    }
     questionsData = questions.map((q, index) => 'Q' + (index + 1) + '. ' + q).join('\n');
     const target = el('questionsContent');
     const heading = document.createElement('h3');
-    heading.textContent = 'Questions';
-    target.replaceChildren(heading);
+    heading.textContent = 'Questions (' + questions.length + ')';
+    const answerLimit = Math.min(7500, Math.floor((MAX_ANSWERS_LENGTH - 100) / questions.length));
+    const note = document.createElement('p');
+    note.className = 'settings-note';
+    note.textContent = 'Maximum ' + answerLimit.toLocaleString('en-US') + ' characters per answer.';
+    target.replaceChildren(heading, note);
     questions.forEach((question, index) => {
         const wrapper = document.createElement('div');
         wrapper.className = 'question';
@@ -135,7 +150,7 @@ async function generateQuestions() {
         const box = document.createElement('textarea');
         box.id = 'q' + index;
         box.rows = 5;
-        box.maxLength = 7500;
+        box.maxLength = answerLimit;
         box.setAttribute('aria-label', 'Answer to Q' + (index + 1));
         const area = document.createElement('div');
         area.className = 'textarea-container';
@@ -178,6 +193,7 @@ async function submitAnswers() {
     if (busy || !activeGuide || !questionsData) return;
     const answers = [...document.querySelectorAll('.question textarea')]
         .map((box, index) => 'Q' + (index + 1) + ': ' + (box.value.trim() || 'Not answered')).join('\n\n');
+    if (answers.length > MAX_ANSWERS_LENGTH) { status('Answers are too long in total. Shorten them and retry.'); return; }
     setBusy(true);
     status();
     el('gradingResult').textContent = 'Grading answers…';

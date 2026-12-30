@@ -57,7 +57,27 @@
         button:disabled { opacity: .55; cursor: not-allowed; }
         #topicInput, #questionInput { min-width: 0; }
         .guidance-popup-file { display: block; margin-top: 12px; width: 100%; }
-        #guidanceStatus { color: #555; font-size: .9rem; }
+        #guidanceStatus, #activeSettings, .settings-note { color: #555; font-size: .9rem; }
+        .teaching-settings {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 12px;
+            margin-top: 16px;
+        }
+        .teaching-settings label { display: block; font-weight: bold; font-size: .9rem; }
+        .teaching-settings select {
+            display: block;
+            margin-top: 4px;
+            width: 100%;
+            min-width: 0;
+            padding: 8px;
+            font: inherit;
+            font-weight: normal;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            box-sizing: border-box;
+            background: white;
+        }
         #requestStatus { color: #a02020; min-height: 1.2em; }
         .guidance-button-container {
             display: flex;
@@ -86,6 +106,31 @@
         <input type="text" id="topicInput" placeholder="Enter a topic" aria-label="Topic" maxlength="500">
         <button id="guidanceButton" aria-label="Add reference material" onclick="toggleGuidancePopup()">📄</button>
     </div>
+    <div class="teaching-settings" aria-label="Teaching settings">
+        <label for="levelInput">Education level
+            <select id="levelInput">
+                {% for value, label in levels.items() %}
+                <option value="{{ value }}" {% if value == 'general' %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label for="difficultyInput">Difficulty
+            <select id="difficultyInput">
+                {% for value, label in difficulties.items() %}
+                <option value="{{ value }}" {% if value == 'balanced' %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label for="questionCountInput">Practice questions
+            <select id="questionCountInput">
+                {% for count in range(1, max_question_count + 1) %}
+                <option value="{{ count }}" {% if count == default_question_count %}selected{% endif %}>{{ count }}</option>
+                {% endfor %}
+            </select>
+        </label>
+    </div>
+    <p class="settings-note">Changes apply when you generate a new lesson. Follow-up questions and grading retain the active lesson's settings.</p>
+    <p id="activeSettings" aria-live="polite"></p>
     <p id="guidanceStatus">Optional: add text, image or PDF guidance.</p>
     <p id="requestStatus" role="alert"></p>
     <button id="generateLessonBtn" onclick="generateLesson()">Generate Lesson</button>

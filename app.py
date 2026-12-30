@@ -6,6 +6,7 @@ from io import BytesIO
 import os
 from pathlib import Path
 import secrets
+import re
 import warnings
 
 from dotenv import load_dotenv
@@ -38,6 +39,26 @@ IMAGE_LIMIT = 5 * 1024 * 1024
 PDF_LIMIT = 10 * 1024 * 1024
 COMBINED_LIMIT = 12 * 1024 * 1024
 PDF_PAGE_LIMIT = 100
+QUESTION_LIMIT = 30_000
+ANSWERS_LIMIT = 40_000
+MAX_QUESTION_COUNT = 10
+DEFAULT_QUESTION_COUNT = 5
+LEVELS = {
+    "general": "General / unspecified",
+    "primary": "Primary school",
+    "lower-secondary": "Lower secondary school",
+    "upper-secondary": "Upper secondary school",
+    "pre-university": "Pre-university (including A-Level)",
+    "undergraduate": "Undergraduate",
+    "adult": "Adult learning",
+}
+DIFFICULTIES = {
+    "balanced": "Balanced",
+    "foundation": "Foundation",
+    "standard": "Standard application",
+    "advanced": "Advanced",
+}
+QUESTION_HEADER = re.compile(r"(?m)^[ \t]*(?:\*\*)?Q([0-9]+)\.(?:\*\*)?[ \t]*")
 
 class InputError(Exception):
     pass
@@ -71,7 +92,10 @@ def bad_request(_error):
 @app.route("/")
 def index():
     if session.get("logged_in"):
-        return render_template("index.html", version=APP_VERSION)
+        return render_template(
+            "index.html", version=APP_VERSION, levels=LEVELS, difficulties=DIFFICULTIES,
+            default_question_count=DEFAULT_QUESTION_COUNT, max_question_count=MAX_QUESTION_COUNT,
+        )
     return redirect(url_for("login"))
 
 
@@ -96,7 +120,7 @@ def logout():
 
 
 def field(name, limit, required=False):
-    value = request.form.get(name, "").strip()
+    value = request.form.get(name, "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if required and not value:
         raise InputError(f"{name.replace('_', ' ').capitalize()} is required.")
     if len(value) > limit:
@@ -177,14 +201,66 @@ def safe_markdown(text):
     return nh3.clean(markdown.markdown(text, extensions=["tables", "fenced_code"]))
 
 
-def respond(prompt, key, as_markdown=True):
+def teaching_settings():
+    # Existing API consumers may omit all three fields; retain the five-question default.
+    level = request.form.get("level", "general")
+    difficulty = request.form.get("difficulty", "balanced")
+    count_text = request.form.get("question_count", str(DEFAULT_QUESTION_COUNT))
+    if level not in LEVELS:
+        raise InputError("Select a valid education level.")
+    if difficulty not in DIFFICULTIES:
+        raise InputError("Select a valid difficulty.")
+    if count_text not in {str(n) for n in range(1, MAX_QUESTION_COUNT + 1)}:
+        raise InputError(f"Question count must be a whole number from 1 to {MAX_QUESTION_COUNT}.")
+    return level, difficulty, int(count_text)
+
+
+def settings_prompt(settings):
+    level, difficulty, count = settings
+    prompt = (
+        f"Education level: {LEVELS[level]}. Difficulty: {DIFFICULTIES[difficulty]}. "
+        f"Planned practice question count: {count}. "
+        "Adapt explanations, expectations, terminology and complexity to the topic and chosen settings."
+    )
+    if level != "general":
+        prompt += " Do not require knowledge beyond the selected level."
+    return prompt
+
+
+def parse_questions(text, count):
+    # Read all numbered headings, including Q10 and unexpected Q11+, before counting.
+    markers = list(QUESTION_HEADER.finditer(text))
+    if len(markers) != count or text[:markers[0].start()].strip():
+        return None
+    questions = []
+    for index, marker in enumerate(markers):
+        if marker.group(1) != str(index + 1):
+            return None
+        end = markers[index + 1].start() if index + 1 < count else len(text)
+        question = text[marker.end():end].strip()
+        if not question:
+            return None
+        questions.append(question)
+    numbered = "\n".join(f"Q{index + 1}. {question}" for index, question in enumerate(questions))
+    if len(numbered) > QUESTION_LIMIT:
+        return None
+    return numbered, questions
+
+
+def respond(prompt, key, question_count=None):
     try:
         parts = guidance_parts()
         response = generate_content([prompt, *parts])
         answer = response.text
         if not answer or not answer.strip():
             return jsonify(error="The model returned no text. Try changing the topic or model and retry."), 502
-        return jsonify({key: safe_markdown(answer) if as_markdown else answer})
+        if question_count is not None:
+            parsed = parse_questions(answer, question_count)
+            if parsed is None:
+                return jsonify(error=f"The model did not return exactly {question_count} correctly numbered questions within the text limit. Retry questions."), 502
+            numbered, questions = parsed
+            return jsonify({key: numbered, "question_items": questions})
+        return jsonify({key: safe_markdown(answer)})
     except InputError as error:
         return jsonify(error=str(error)), 400
     except Exception:
@@ -200,10 +276,11 @@ def topic_field():
 def generate_lesson():
     try:
         topic = topic_field()
+        settings = teaching_settings()
     except InputError as error:
         return jsonify(error=str(error)), 400
     return respond(
-        f"Create a comprehensive lesson about {topic}. Include key points and explanations. Use Markdown formatting.",
+        f"Create a comprehensive lesson about {topic}. {settings_prompt(settings)} Include key points and explanations. Use Markdown formatting.",
         "lesson",
     )
 
@@ -212,12 +289,18 @@ def generate_lesson():
 def generate_questions():
     try:
         topic = topic_field()
+        settings = teaching_settings()
     except InputError as error:
         return jsonify(error=str(error)), 400
+    count = settings[2]
+    labels = ", ".join(f"Q{n}." for n in range(1, count + 1))
     return respond(
-        f"Create exactly five open-ended questions about {topic}. Each question must start on its own line with Q1., Q2., Q3., Q4., Q5. in order. Include only the questions, no preamble, answers or headings. Encourage thoughtful and detailed responses.",
+        f"Create exactly {count} open-ended questions about {topic}. {settings_prompt(settings)} "
+        f"Each question must start on its own line with {labels} in order. "
+        "Include only the questions, no preamble, answers or headings. Encourage thoughtful and detailed responses. "
+        f"Keep the complete response within {QUESTION_LIMIT:,} characters.",
         "questions",
-        as_markdown=False,
+        question_count=count,
     )
 
 
@@ -225,21 +308,25 @@ def generate_questions():
 def answer_question():
     try:
         topic = topic_field()
+        settings = teaching_settings()
         question = field("question", 5_000, required=True)
     except InputError as error:
         return jsonify(error=str(error)), 400
-    return respond(f"Answer this question about {topic}: {question}. Use Markdown formatting.", "answer")
+    return respond(f"Answer this question about {topic}: {question}. {settings_prompt(settings)} Use Markdown formatting.", "answer")
 
 
 @app.route("/grade_answers", methods=["POST"])
 def grade_answers():
     try:
         topic = topic_field()
-        answers = field("answers", 40_000, required=True)
-        questions = field("questions", 30_000, required=True)
+        settings = teaching_settings()
+        answers = field("answers", ANSWERS_LIMIT, required=True)
+        questions = field("questions", QUESTION_LIMIT, required=True)
     except InputError as error:
         return jsonify(error=str(error)), 400
     prompt = f"""Grade the following answers for questions about {topic}.
+{settings_prompt(settings)}
+Grade only the questions supplied below; do not invent any additional questions.
 Questions:
 {questions}
 
